@@ -1,112 +1,140 @@
-name: "AccuKnox Secret Scan"
-description: "Run AccuKnox Secret Security scan on a repository"
 
-branding: 
-  icon: "shield" 
-  color: "purple"
+name: AccuKnox Secret Scan
+description: Scan Git repositories for secrets using AccuKnox ASPM Scanner.
 
 inputs:
   accuknox_token:
-    description: "CSPM token"
-    required: true
+    description: AccuKnox API token
+    required: false
+
   accuknox_endpoint:
-    description: "CSPM Console endpoint URL"
-    required: true
+    description: AccuKnox endpoint
+    required: false
+
   accuknox_label:
-    description: "Label for scan results in AccuKnox Console"
-    required: true
-  results:
-    description: "Which result types to include: verified, unknown, unverified, filtered_unverified"
+    description: AccuKnox label ID
     required: false
-    default: ""
-  branch:
-    description: "Git branch to scan. Use 'all-branches' to scan all branches"
-    required: false
-    default: ""
+
   exclude_paths:
-    description: "Comma-separated list of paths to exclude from scanning"
+    description: Comma-separated paths to exclude from scanning
     required: false
     default: ""
-  additional_arguments:
-    description: "Extra arguments to pass to the secret scanning tool"
-    required: false
-    default: ""
-  soft_fail:
-    description: "Do not return an error code if there are failed checks"
-    required: false
-    default: "false"
-  base_command:
-    description: "Override the base command used to run the scan (optional)"
-    required: false
-    default: ""
+
   upload_results:
-    description: "Upload scan results as GitHub artifact"
+    description: Upload scan results to AccuKnox
     required: false
     default: "true"
 
+  soft_fail:
+    description: Continue workflow even if secrets are detected
+    required: false
+    default: "false"
+
+  base_command:
+    description: scan source command
+    required: false
+    default: "git"
+
+  branch:
+    description: Git branch to scan
+    required: false
+    default: ""
+
+  additional_arguments:
+    description: Additional arguments
+    required: false
+    default: ""
+
 runs:
-  using: "composite"
+  using: composite
   steps:
+    - name: Download AccuKnox ASPM Scanner
+      shell: bash
+      run: |
+        set -e
+
+        echo "Downloading AccuKnox ASPM Scanner..."
+        curl -L https://github.com/accuknox/aspm-scanner-cli/releases/download/v0.17.0/accuknox-aspm-scanner -o accuknox-aspm-scanner
+        chmod +x accuknox-aspm-scanner
+
+    - name: Install Secret Scanner
+      shell: bash
+      run: |
+        set -e
+
+        ./accuknox-aspm-scanner tool install --type secret
+
+    - name: Prepare Secret Scan
+      id: prepare
+      shell: bash
+      env:
+        EXCLUDE_PATHS: ${{ inputs.exclude_paths }}
+        BASE_COMMAND: ${{ inputs.base_command }}
+        BRANCH: ${{ inputs.branch }}
+        ADDITIONAL_ARGUMENTS: ${{ inputs.additional_arguments }}
+      run: |
+        set -euo pipefail
+
+        SCAN_COMMAND="${BASE_COMMAND} file://."
+
+        if [ -n "$BRANCH" ]; then
+          SCAN_COMMAND="$SCAN_COMMAND --branch=$BRANCH"
+        fi
+
+        if [ -n "$EXCLUDE_PATHS" ]; then
+          EXCLUDE_FILE="$RUNNER_TEMP/trufflehog-exclude-paths.txt"
+          IFS=',' read -ra PATHS <<< "$EXCLUDE_PATHS"
+
+          for path in "${PATHS[@]}"; do
+            path="$(echo "$path" | xargs)"
+            if [ -n "$path" ]; then
+              echo "$path" >> "$EXCLUDE_FILE"
+            fi
+          done
+
+          SCAN_COMMAND="$SCAN_COMMAND --exclude-paths $EXCLUDE_FILE"
+        fi
+
+        if [ -n "$ADDITIONAL_ARGUMENTS" ]; then
+          SCAN_COMMAND="$SCAN_COMMAND $ADDITIONAL_ARGUMENTS"
+        fi
+
+        echo "command=$SCAN_COMMAND" >> "$GITHUB_OUTPUT"
+
     - name: Run AccuKnox Secret Scan
       shell: bash
       env:
         ACCUKNOX_TOKEN: ${{ inputs.accuknox_token }}
-        ACCUKNOX_LABEL: ${{ inputs.accuknox_label }}
         ACCUKNOX_ENDPOINT: ${{ inputs.accuknox_endpoint }}
-        RESULTS: ${{ inputs.results }}
-        BRANCH: ${{ inputs.branch }}
-        EXCLUDE_PATHS: ${{ inputs.exclude_paths }}
-        ADDITIONAL_ARGUMENTS: ${{ inputs.additional_arguments }}
-        SOFT_FAIL: ${{ inputs.soft_fail }}
-        BASE_COMMAND: ${{ inputs.base_command }}
+        ACCUKNOX_LABEL: ${{ inputs.accuknox_label }}
         UPLOAD_RESULTS: ${{ inputs.upload_results }}
+        SOFT_FAIL: ${{ inputs.soft_fail }}
+        SCAN_COMMAND: ${{ steps.prepare.outputs.command }}
       run: |
-        set -e
+        set -euo pipefail
 
-        if [ -z "$ACCUKNOX_TOKEN" ] || [ -z "$ACCUKNOX_LABEL" ] || [ -z "$ACCUKNOX_ENDPOINT" ]; then
-          echo "ERROR: token, label, and endpoint must be provided!"
-          exit 1
+        SCAN_FLAGS=(--keep-results)
+
+        if [ "$UPLOAD_RESULTS" != "true" ]; then
+          SCAN_FLAGS+=(--skip-upload)
+        else
+          if [ -z "$ACCUKNOX_TOKEN" ] || \
+             [ -z "$ACCUKNOX_ENDPOINT" ] || \
+             [ -z "$ACCUKNOX_LABEL" ]; then
+            echo "Error: AccuKnox token, endpoint and label are required when upload_results is true."
+            exit 1
+          fi
         fi
 
-        echo "Downloading AccuKnox ASPM Scanner..."
-        curl -L https://github.com/accuknox/aspm-scanner-cli/releases/download/v0.14.2/accuknox-aspm-scanner -o accuknox-aspm-scanner
-        chmod +x accuknox-aspm-scanner
-
-        touch ./results.jsonl
-        chmod 666 ./results.jsonl
-
-        # Soft fail argument
-        SOFT_FAIL="${SOFT_FAIL//[$'\t\r\n ']}"
-        SOFT_FAIL_ARG=""
         if [ "$SOFT_FAIL" = "true" ]; then
-          SOFT_FAIL_ARG="--softfail"
+          SCAN_FLAGS+=(--softfail)
         fi
 
-        # Build base command
-        BASE_CMD="git file://."
-        if [ -n "$BASE_COMMAND" ]; then
-          BASE_CMD="$BASE_COMMAND"
-        fi
+        echo "Starting AccuKnox Secret Scan..."
 
-        # Add optional CLI arguments
-        ARGS=""
-        [ -n "$RESULTS" ] && ARGS="$ARGS --results $RESULTS"
-        [ -n "$BRANCH" ] && ARGS="$ARGS --branch $BRANCH"
-        [ -n "$EXCLUDE_PATHS" ] && ARGS="$ARGS --exclude-paths $EXCLUDE_PATHS"
-        [ -n "$ADDITIONAL_ARGUMENTS" ] && ARGS="$ARGS $ADDITIONAL_ARGUMENTS"
+        ./accuknox-aspm-scanner scan \
+          "${SCAN_FLAGS[@]}" \
+          secret \
+          --command "$SCAN_COMMAND"
 
-        echo "Running AccuKnox secret scan..."
-        echo "./accuknox-aspm-scanner scan --keep-results $SOFT_FAIL_ARG secret --command \"$BASE_CMD $ARGS\" --container-mode"
-        ./accuknox-aspm-scanner scan --keep-results $SOFT_FAIL_ARG secret --command "$BASE_CMD $ARGS" --container-mode
-
-        cp results.jsonl results-secret.jsonl
-
-    - name: Upload secret scan artifact
-      if: ${{ inputs.upload_results == 'true' }}
-      uses: actions/upload-artifact@v4
-      with:
-        name: secret-scan-results
-        path: results-secret.jsonl
-        if-no-files-found: error
-        retention-days: 30
-      
+        echo "Secret scan completed."
