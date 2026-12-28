@@ -31,7 +31,7 @@ inputs:
     default: "false"
 
   base_command:
-    description: TruffleHog scan source command
+    description: scan source command
     required: false
     default: "git"
 
@@ -41,7 +41,7 @@ inputs:
     default: ""
 
   additional_arguments:
-    description: Additional TruffleHog arguments
+    description: Additional arguments
     required: false
     default: ""
 
@@ -54,7 +54,7 @@ runs:
         set -e
 
         echo "Downloading AccuKnox ASPM Scanner..."
-        curl -L https://github.com/accuknox/aspm-scanner-cli/releases/download/v0.15.1/accuknox-aspm-scanner -o accuknox-aspm-scanner
+        curl -L https://github.com/accuknox/aspm-scanner-cli/releases/download/v0.17.0/accuknox-aspm-scanner -o accuknox-aspm-scanner
         chmod +x accuknox-aspm-scanner
 
     - name: Install Secret Scanner
